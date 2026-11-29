@@ -21,21 +21,29 @@ def test_founder_access_and_tracking(monkeypatch):
     b=TestClient(app);email=secrets.token_hex(8)+'@example.com';assert b.post('/api/register',json={'organization':'Admin test','email':email,'password':'a-long-test-password'}).status_code==200
     b.get('/',headers=headers);assert b.get('/api/admin/overview').status_code==401
     d=a.get('/api/admin/overview?days=7',auth=auth).json();assert d['views']==2 and d['sources']['LinkedIn']==1 and d['sources']['Google']==1
-    assert d['real_revenue_eur']==0 and any(x['email']==email for x in d['accounts'])
+    assert d['real_revenue_eur']==0 and d['paying_customers']==0 and not any(x['email']==email for x in d['pending'])
     assert a.get('/api/admin/audience.csv',auth=auth).status_code==200
     assert a.get('/api/admin/audience.csv').status_code==401
-    assert a.get('/api/admin/stripe-test').status_code==401
+    assert a.get('/api/admin/stripe-test').status_code==404
     assert a.get('/brand/logo.png').status_code==200
     assert a.get('/robots.txt').status_code==200
     assert a.get('/api/admin/overview?days=999',auth=auth).status_code==422
 
-def test_stripe_test_scoped(monkeypatch):
-    from datetime import datetime,timezone
-    from app.main import Organization
+def test_only_confirmed_prospects_and_no_sandbox_revenue(monkeypatch):
+    from app.main import Organization, User, Audit
+    from datetime import datetime, timezone
     secret=secrets.token_urlsafe(36);monkeypatch.setenv('FOUNDER_ADMIN_PASSWORD',secret)
-    monkeypatch.setattr(integrations,'billing_ready',lambda:True)
     with SessionLocal() as s:
-        o=Organization(name='Stripe test org');s.add(o);s.flush();s.add(Billing(org_id=o.id,customer_id='cus_founder_test',state='none'));s.commit()
-    stamp=int(datetime.now(timezone.utc).timestamp());base={'livemode':False,'currency':'eur','status_transitions':{'paid_at':stamp},'amount_paid':3900}
-    monkeypatch.setattr(integrations,'stripe_request',lambda path:{'data':[{**base,'customer':'cus_founder_test'},{**base,'customer':'cus_unrelated'},{**base,'customer':'cus_founder_test','livemode':True}],'has_more':False})
-    a=TestClient(app);r=a.get('/api/admin/stripe-test',auth=('admin',secret));assert r.json()=={'amount_eur':39.0,'invoices':1,'complete':True}
+        o=Organization(name='Possible prospect');s.add(o);s.flush();oid=o.id
+        u=User(org_id=oid,email=secrets.token_hex(8)+'@business.fr',password_hash='unused');s.add(u);s.flush()
+        s.add(Audit(org_id=oid,user_id=u.id,action='Création du compte'));s.add(Billing(org_id=oid,customer_id='cus_test',state='active'));s.commit()
+    a=TestClient(app);auth=('admin',secret);url=f'/api/admin/accounts/{oid}/classification';headers={'X-Opera-Admin':'1'}
+    d=a.get('/api/admin/overview',auth=auth).json();assert any(x['id']==oid for x in d['pending']);assert not any(x['id']==oid for x in d['prospects']);assert d['paying_customers']==0 and d['real_revenue_eur']==0 and 'mrr_test_eur' not in d
+    assert a.post(url,json={'status':'prospect'},headers=headers).status_code==401
+    assert a.post(url,json={'status':'prospect'},auth=auth).status_code==403
+    assert a.post(url,json={'status':'prospect'},auth=auth,headers={**headers,'Origin':'https://evil.example'}).status_code==403
+    assert a.post(url,json={'status':'prospect'},auth=auth,headers=headers).status_code==200
+    d=a.get('/api/admin/overview',auth=auth).json();assert any(x['id']==oid for x in d['prospects']);assert d['paying_customers']==0
+    assert a.post(url,json={'status':'ignore'},auth=auth,headers=headers).status_code==200
+    d=a.get('/api/admin/overview',auth=auth).json();assert any(x['id']==oid for x in d['ignored']);assert not any(x['id']==oid for x in d['prospects'])
+    assert a.post(url,json={'status':'pending'},auth=auth,headers=headers).status_code==200
