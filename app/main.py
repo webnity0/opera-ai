@@ -128,7 +128,7 @@ async def security_headers(request: Request, call_next):
     response.headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
     if os.getenv('RENDER'): response.headers['Strict-Transport-Security'] = 'max-age=31536000'
     response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
-    response.headers['Cache-Control'] = 'no-store' if request.url.path.startswith('/api/') or request.url.path=='/depot' else 'no-cache'
+    response.headers['Cache-Control'] = 'no-store' if request.url.path.startswith('/api/') or request.url.path in ('/depot','/admin') else 'no-cache'
     return response
 
 def db():
@@ -232,7 +232,9 @@ def set_cookie(response, user, session):
     response.set_cookie('opera_session', token, max_age=604800, httponly=True, secure=os.getenv('COOKIE_SECURE','1') == '1', samesite='lax', path='/')
 
 @app.get('/')
-def home():
+def home(request: Request):
+    from .admin import record_view
+    record_view(request)
     return FileResponse(Path(__file__).parent / 'static' / 'index.html')
 
 @app.get('/health')
@@ -780,3 +782,5 @@ def assistant_query(payload:AssistantIn, user:User=Depends(me),session:Session=D
 
 from . import rc10  # register optional RC10 routes
 from . import release
+
+from . import admin  # founder-only analytics
