@@ -236,7 +236,25 @@ def home(request: Request):
     from .admin import record_view
     record_view(request)
     return FileResponse(Path(__file__).parent / 'static' / 'index.html')
+@app.get('/sitemap.xml', include_in_schema=False)
+def sitemap():
+    return Response(
+        content="""<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+    <url>
+        <loc>https://opera-ai-0i54.onrender.com/</loc>
+    </url>
+</urlset>""",
+        media_type="application/xml"
+    )
 
+
+@app.get('/robots.txt', include_in_schema=False)
+def robots():
+    return Response(
+        content="User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\nSitemap: https://opera-ai-0i54.onrender.com/sitemap.xml\n",
+        media_type="text/plain"
+    )
 @app.get('/health')
 def health():
     try:
