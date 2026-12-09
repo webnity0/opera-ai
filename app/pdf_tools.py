@@ -4,10 +4,59 @@ import re
 import unicodedata
 from datetime import date
 from pypdf import PdfReader
+from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject
 from .ocr_tools import extract_scan
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_PAGES = 30
+
+PASSIVE_ANNOTATIONS = {
+    '/Text', '/FreeText', '/Line', '/Square', '/Circle', '/Polygon', '/PolyLine',
+    '/Highlight', '/Underline', '/Squiggly', '/StrikeOut', '/Stamp', '/Caret',
+    '/Ink', '/Popup', '/Widget',
+}
+ACTION_TYPES = {
+    '/JavaScript', '/Launch', '/URI', '/GoTo', '/GoToR', '/GoToE', '/SubmitForm',
+    '/ResetForm', '/ImportData', '/Rendition', '/Movie', '/Sound', '/Named',
+    '/Hide', '/SetOCGState', '/Thread', '/Trans', '/GoTo3DView', '/RichMediaExecute',
+}
+
+
+def check_pdf_objects(root):
+    pending = [root]
+    seen_refs = set()
+    seen_objects = set()
+    inspected = 0
+    while pending:
+        obj = pending.pop()
+        inspected += 1
+        if inspected > 100_000:
+            raise ValueError('Structure PDF trop complexe.')
+        if isinstance(obj, IndirectObject):
+            key = (obj.idnum, obj.generation)
+            if key in seen_refs:
+                continue
+            seen_refs.add(key)
+            pending.append(obj.get_object())
+            continue
+        if not isinstance(obj, (ArrayObject, DictionaryObject)) or id(obj) in seen_objects:
+            continue
+        seen_objects.add(id(obj))
+        if isinstance(obj, ArrayObject):
+            pending.extend(obj)
+            continue
+
+        if any(key in obj for key in ('/AF', '/EmbeddedFiles', '/EF')) or obj.get('/Type') == '/EmbeddedFile':
+            raise ValueError('PDF avec pièce jointe intégrée non accepté. Conservez l’original et créez une copie PDF via la fonction Imprimer de votre lecteur.')
+        if (any(key in obj for key in ('/AA', '/OpenAction', '/JavaScript', '/JS', '/XFA', '/RichMediaContent'))
+                or obj.get('/Type') == '/Action' or str(obj.get('/S')) in ACTION_TYPES):
+            raise ValueError('PDF avec action active non accepté. Conservez l’original et créez une copie PDF aplatie dans votre lecteur.')
+        if '/AcroForm' in obj:
+            form = obj['/AcroForm']
+            if not isinstance(form, DictionaryObject) or not isinstance(form.get('/Fields'), ArrayObject):
+                raise ValueError('Formulaire PDF invalide. Conservez l’original et créez une copie PDF aplatie.')
+        pending.extend(obj.values())
+
 
 def validate_pdf(data):
     if not data or len(data) > MAX_BYTES:
@@ -20,19 +69,15 @@ def validate_pdf(data):
             raise ValueError('PDF protégé par mot de passe non accepté.')
         if not 1 <= len(reader.pages) <= MAX_PAGES:
             raise ValueError('PDF limité à 30 pages.')
-        root = reader.trailer['/Root']
-        names = root.get('/Names', {})
-        if hasattr(names, 'get_object'): names = names.get_object()
-        if '/EmbeddedFiles' in names or '/AF' in root:
-            raise ValueError('PDF avec pièce jointe intégrée non accepté. Exportez une copie PDF simple depuis votre lecteur (conservez l’original signé).')
-        if any(k in root for k in ('/OpenAction', '/AA', '/AcroForm')) or '/JavaScript' in names:
-            raise ValueError('PDF interactif non accepté : formulaire ou action active.')
+        check_pdf_objects(reader.root_object)
         for page in reader.pages:
-            if '/AA' in page: raise ValueError('Action active sur une page PDF non acceptée.')
-            for annotation in page.get('/Annots', []):
-                a=annotation.get_object()
-                if '/AA' in a or '/A' in a or a.get('/Subtype') in ('/FileAttachment','/RichMedia','/Screen','/Movie','/Sound','/Widget'):
-                    raise ValueError('Annotation interactive non acceptée.')
+            annotations = page.get('/Annots', [])
+            if hasattr(annotations, 'get_object'):
+                annotations = annotations.get_object()
+            for reference in annotations:
+                annotation = reference.get_object()
+                if '/A' in annotation or annotation.get('/Subtype') not in PASSIVE_ANNOTATIONS:
+                    raise ValueError('Annotation PDF non prise en charge. Conservez l’original et créez une copie PDF aplatie.')
         return reader
     except ValueError:
         raise
@@ -74,6 +119,7 @@ def analyze_text(text, pages=1, method='text_rules'):
             if value not in candidates: candidates.append(value)
         except ValueError: pass
     reference_matches = re.findall(r'(?:num[eé]ro|n[°º]|r[eé]f[eé]rence)\s*(?:de\s+)?(?:contrat|police|attestation)\s*[:#]?[ \t]*([A-Z0-9][A-Z0-9./-]{3,49})', text, re.I)
+    reference_matches += re.findall(r'(?im)^[ \t]*r[eé]f[eé]rence[ \t]*[:#][ \t]*([A-Z0-9][A-Z0-9./-]{3,49})(?=[ \t]*$)', text)
     references=list(dict.fromkeys(reference_matches))
     sirets=list(dict.fromkeys(re.sub(r'\s','',m) for m in re.findall(r'(?<!\d)\d{3}\s?\d{3}\s?\d{3}\s?\d{5}(?!\d)',text)))
     return {'siret_candidates':sirets[:10], 'reference':references[0] if len(references)==1 else '', 'kind':kind,'expiry':candidates[0] if len(candidates)==1 else '', 'candidate_dates':candidates,'text_found':bool(text.strip()),'pages':pages,'method':method,'warning':'Suggestions à vérifier sur le document original. Si aucune date fiable ne ressort, renseignez-la manuellement.'}

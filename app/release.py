@@ -103,7 +103,8 @@ from pathlib import Path
 from sqlalchemy import String, Integer, DateTime, LargeBinary, ForeignKey, func, delete, text
 from sqlalchemy.orm import Mapped, mapped_column
 from fastapi import Form
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
+from .launch_config import deployment_mode
 from pydantic import BaseModel, Field
 from .main import Base, engine, User, Document, Attachment, Company, AutoReminder, Reminder, access_info, checked_pdf, log, MAX_BYTES
 
@@ -118,7 +119,6 @@ class Deposit(Base):
     state:Mapped[str]=mapped_column(String(16),default='open')
     filename:Mapped[str]=mapped_column(String(180),default='')
     data:Mapped[bytes|None]=mapped_column(LargeBinary,nullable=True)
-Base.metadata.create_all(engine)
 
 def utcnow(): return datetime.now(timezone.utc).replace(tzinfo=None)
 def lock_storage(session):
@@ -148,7 +148,11 @@ def create_deposit(did:int,request:Request,user=Depends(me),session=Depends(db))
     return {'path':'/depot#'+token,'expires_days':7}
 
 @app.get('/depot')
-def deposit_page():return FileResponse(Path(__file__).parent/'static'/'deposit.html',headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
+def deposit_page():
+    page=(Path(__file__).parent/'static'/'deposit.html').read_text(encoding='utf-8')
+    if deployment_mode() != 'demo':
+        page=page.replace(' Ne déposez que des documents fictifs pendant cette phase de test.', ' Déposez uniquement le document demandé par le destinataire.')
+    return HTMLResponse(page,headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
 
 @app.post('/api/public/deposit',dependencies=[Depends(csrf_guard)])
 def receive_deposit(request:Request,token:str=Form(...,min_length=40,max_length=60),file:UploadFile=File(...),session=Depends(db)):
@@ -177,6 +181,14 @@ def deposit_pdf(id:int,user=Depends(me),session=Depends(db)):
     r=get_deposit(session,id,user.org_id)
     if r.state!='received' or r.data is None:raise HTTPException(404,'PDF indisponible')
     return Response(r.data,media_type='application/octet-stream',headers={'Content-Disposition':'attachment; filename="depot.pdf"'})
+
+@app.post('/api/deposits/{id}/suggestions', dependencies=[Depends(csrf_guard), Depends(write_access)])
+def deposit_suggestions(id: int, request: Request, user=Depends(me), session=Depends(db)):
+    rate_limit(request, 'pdf', 20)
+    deposit = get_deposit(session, id, user.org_id)
+    if deposit.state != 'received' or deposit.data is None:
+        raise HTTPException(404, 'PDF indisponible')
+    return checked_pdf(deposit.data, 'analyze')
 
 class AcceptDeposit(BaseModel):
     expiry:date
@@ -208,7 +220,6 @@ class ReminderSettings(Base):
     signature:Mapped[str]=mapped_column(String(300),default='')
     upcoming:Mapped[str]=mapped_column(String(1500),default='')
     overdue:Mapped[str]=mapped_column(String(1500),default='')
-Base.metadata.create_all(engine)
 DEFAULT_UPCOMING='Bonjour,\n\nDans le cadre du suivi administratif de nos sous-traitants, votre document « {document} » arrive à échéance le {date}.\n\nNous vous remercions de nous transmettre une version à jour avant cette date.\n\nCordialement,\n{signature}'
 DEFAULT_OVERDUE='Bonjour,\n\nDans le cadre du suivi administratif de nos sous-traitants, votre document « {document} » est arrivé à expiration le {date}.\n\nNous vous remercions de nous transmettre une version à jour dans les meilleurs délais.\n\nCordialement,\n{signature}'
 class ReminderSettingsIn(BaseModel):

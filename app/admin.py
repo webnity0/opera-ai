@@ -11,6 +11,9 @@ from typing import Literal
 from sqlalchemy.orm import Mapped, mapped_column
 from .main import app, Base, engine, db, SessionLocal, rate_limit, today_fr, User, Organization, Audit, csrf_guard
 from pathlib import Path
+from . import integrations
+from .launch_config import deployment_mode
+from .main import Billing, BillingPlan, StripeReceipt
 
 class Audience(Base):
     __tablename__='founder_audience_daily'
@@ -23,7 +26,6 @@ class FounderLead(Base):
     org_id: Mapped[int]=mapped_column(Integer,primary_key=True)
     status: Mapped[str]=mapped_column(String(12),default='pending')
 
-Base.metadata.create_all(engine)
 SOURCES=('Google','LinkedIn','Instagram','UNIKT','HEXABIM','G2/Capterra','Product Hunt','Facebook','Autres référents','Direct / inconnu')
 
 def source_for(request):
@@ -95,9 +97,20 @@ def overview(days:int=Query(30,ge=1,le=365),s=Depends(db)):
             if org in created and created[org].replace(tzinfo=None)>=start_utc:new+=1
         elif status=='ignore':ignored.append(item)
         else:pending.append(item)
+    mode = deployment_mode()
+    payments_enabled = mode == 'commercial' and integrations.live_billing() and integrations.billing_ready()
+    revenue = paying = 0
+    receipt_count = 0
+    if mode == 'commercial':
+        revenue, receipt_count = s.execute(select(
+            func.coalesce(func.sum(StripeReceipt.captured_cents - StripeReceipt.refunded_cents), 0),
+            func.count(StripeReceipt.charge_id)).where(StripeReceipt.created_at >= start_utc)).one()
+        paid_orgs = select(StripeReceipt.org_id).where(StripeReceipt.captured_cents > StripeReceipt.refunded_cents)
+        paying = s.scalar(select(func.count(Billing.org_id)).join(BillingPlan, BillingPlan.org_id == Billing.org_id)
+            .where(Billing.state == 'active', BillingPlan.plan.in_(integrations.PLANS), Billing.org_id.in_(paid_orgs))) or 0
     return {'days':days,'views':sum(by_source.values()),'sources':by_source,'daily':daily,'tracking_since':s.scalar(select(func.min(Audience.day))),
             'prospect_count':len(prospects),'new_prospects':new,'prospects':prospects[:500],'pending':pending[:500],'pending_count':len(pending),'ignored':ignored[:500],'ignored_count':len(ignored),
-            'paying_customers':0,'real_revenue_eur':0,'real_payments_enabled':False,'mode':'demo','audience_enabled':os.getenv('AUDIENCE_ENABLED','1')=='1'}
+            'paying_customers':paying,'real_revenue_eur':revenue/100,'real_receipt_count':receipt_count,'real_payments_enabled':payments_enabled,'mode':mode,'audience_enabled':os.getenv('AUDIENCE_ENABLED','1')=='1'}
 
 def reserved_email(email):
     domain=email.rsplit('@',1)[-1].lower().rstrip('.')

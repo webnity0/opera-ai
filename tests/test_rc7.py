@@ -17,7 +17,7 @@ def test_six_prices_and_webhook(monkeypatch):
         if path=='checkout/sessions':
             selected[data['customer']]=data['line_items[0][price]'];return {'url':'https://checkout.stripe.com/test'}
         if path.startswith('subscriptions/'):
-            c=path.split('/')[1];return {'id':c,'customer':c,'status':'active','livemode':False,'items':{'data':[{'price':{'id':selected[c]},'quantity':1}]}}
+            sub_id=path.split('/')[1];c=sub_id.removeprefix('sub_');return {'id':sub_id,'customer':c,'status':'active','livemode':False,'items':{'data':[{'price':{'id':selected[c]},'quantity':1}]}}
         raise AssertionError(path)
     monkeypatch.setattr(integrations,'stripe_request',stripe)
     for plan,(price,_,_) in integrations.PLANS.items():
@@ -25,7 +25,7 @@ def test_six_prices_and_webhook(monkeypatch):
         assert a.post('/api/billing/checkout?plan=invalid').status_code==422
         assert a.post('/api/billing/checkout?plan='+plan).status_code==200
         c=customers[-1];assert selected[c]==price
-        body=json.dumps({'type':'customer.subscription.updated','livemode':False,'data':{'object':{'id':c,'customer':c}}}).encode();stamp=int(time.time());sig=hmac.new(b'whsec_example',str(stamp).encode()+b'.'+body,hashlib.sha256).hexdigest()
+        body=json.dumps({'type':'customer.subscription.updated','livemode':False,'data':{'object':{'id':'sub_'+c,'customer':c}}}).encode();stamp=int(time.time());sig=hmac.new(b'whsec_example',str(stamp).encode()+b'.'+body,hashlib.sha256).hexdigest()
         assert a.post('/webhooks/stripe',content=body,headers={'stripe-signature':f't={stamp},v1={sig}'}).status_code==200
         assert a.get('/api/capabilities').json()['plan']==plan
         assert a.post('/api/billing/checkout?plan='+plan).status_code==409

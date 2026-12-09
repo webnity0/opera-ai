@@ -19,12 +19,22 @@ class ProjectCompany(Base):
     __tablename__='project_companies'
     project_id: Mapped[int]=mapped_column(ForeignKey('projects.id'),primary_key=True)
     company_id: Mapped[int]=mapped_column(ForeignKey('companies.id'),primary_key=True)
-Base.metadata.create_all(engine)
 class ProjectIn(BaseModel):
     name:str=Field(min_length=2,max_length=160)
     address:str=Field(default='',max_length=250)
     companies:list[int]=Field(default_factory=list,max_length=150)
     required:list[str]=Field(default_factory=list,max_length=15)
+
+def document_kind_key(value: str) -> str:
+    import unicodedata
+
+    normalized = unicodedata.normalize('NFKD', value.casefold())
+    key = ' '.join(''.join(c for c in normalized if not unicodedata.combining(c)).split())
+    return {
+        'attestation de vigilance urssaf': 'attestation urssaf',
+        'extrait kbis': 'kbis',
+    }.get(key, key)
+
 
 def project_row(p,session,org):
     cs=session.scalars(select(Company).join(ProjectCompany,ProjectCompany.company_id==Company.id).where(ProjectCompany.project_id==p.id,Company.org_id==org)).all()
@@ -36,7 +46,7 @@ def project_row(p,session,org):
     for c in cs:
         pieces=[]
         for r in req:
-            matches=[d for d in docs if d.company_id==c.id and d.kind.strip().casefold()==r.casefold()]
+            matches=[d for d in docs if d.company_id==c.id and document_kind_key(d.kind) == document_kind_key(r)]
             expiry=max((d.expiry for d in matches),default=None)
             status='missing' if expiry is None else 'expired' if expiry<today else 'soon' if (expiry-today).days<=30 else 'valid'
             pieces.append(dict(kind=r,status=status,expiry=expiry.isoformat() if expiry else None))

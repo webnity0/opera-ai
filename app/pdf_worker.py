@@ -2,13 +2,19 @@
 import json, sys
 
 def main():
-    try:
+    if sys.platform != 'win32':
         import resource
-        resource.setrlimit(resource.RLIMIT_AS, (768*1024**2,768*1024**2))
-        resource.setrlimit(resource.RLIMIT_CPU,(20,22))
-        resource.setrlimit(resource.RLIMIT_CORE,(0,0))
-    except ImportError:
-        pass
+
+        limits = [(resource.RLIMIT_CPU, 20, 22), (resource.RLIMIT_CORE, 0, 0)]
+        if sys.platform.startswith('linux'):
+            limits.append((resource.RLIMIT_AS, 768 * 1024**2, 768 * 1024**2))
+        for kind, soft, hard in limits:
+            current_soft, current_hard = resource.getrlimit(kind)
+            if current_hard != resource.RLIM_INFINITY:
+                hard = min(hard, current_hard)
+            if current_soft != resource.RLIM_INFINITY:
+                soft = min(soft, current_soft)
+            resource.setrlimit(kind, (min(soft, hard), hard))
     from .pdf_tools import analyze_pdf, validate_pdf, MAX_BYTES
     try:
         data=sys.stdin.buffer.read(MAX_BYTES+1)

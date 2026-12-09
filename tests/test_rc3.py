@@ -21,7 +21,7 @@ def test_optional_services_and_billing(monkeypatch):
         if path.startswith('checkout/sessions?') or path.startswith('subscriptions?'):return {'data':[]}
         if path=='customers':return {'id':'cus_test_rc3'}
         if path=='checkout/sessions':return {'url':'https://checkout.stripe.com/test'}
-        if path=='subscriptions/sub_test':return {'id':'sub_test','customer':'cus_test_rc3','status':'active','items':{'data':[{'price':{'id':integrations.PLANS['essential_monthly'][0]}}]}}
+        if path=='subscriptions/sub_test':return {'id':'sub_test','customer':'cus_test_rc3','livemode':False,'status':'active','items':{'data':[{'price':{'id':integrations.PLANS['essential_monthly'][0]}}]}}
         raise AssertionError(path)
     monkeypatch.setattr(integrations,'stripe_request',stripe)
     assert a.post('/api/billing/checkout').json()['url'].startswith('https://checkout.stripe.com')
